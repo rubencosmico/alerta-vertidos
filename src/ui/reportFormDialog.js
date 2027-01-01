@@ -14,6 +14,7 @@ import { compressImageStripExif } from '../utils/imageUtils.js';
 import { fetchGeoEnrich } from '../utils/geoEnrichClient.js';
 import { findNearbyActiveReports, formatDistanceMeters } from '../utils/hotspotUtils.js';
 import { showToast } from './toast.js';
+import { formatAuthError } from '../firebase.js';
 
 export const openReportFormDialog = ({
   user,
@@ -332,6 +333,11 @@ export const openReportFormDialog = ({
     }
   };
 
+  const errorBanner = el('div', {
+    role: 'alert',
+    className: 'hidden rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-bold text-red-800'
+  });
+
   const submitBtn = el(
     'button',
     {
@@ -348,6 +354,8 @@ export const openReportFormDialog = ({
       onSubmit: async (e) => {
         e.preventDefault();
         if (isSubmitting) return;
+        errorBanner.textContent = '';
+        errorBanner.classList.add('hidden');
         if (formState.location.lat === null) {
           showToast('Sitúa el vertido en el mapa o espera señal GPS.', 'warning');
           return;
@@ -390,7 +398,10 @@ export const openReportFormDialog = ({
           close();
         } catch (err) {
           console.error(err);
-          showToast(err?.message || 'Error guardando la alerta.', 'error');
+          const msg = formatAuthError(err);
+          errorBanner.textContent = msg;
+          errorBanner.classList.remove('hidden');
+          showToast(msg, 'error');
           isSubmitting = false;
           submitBtn.disabled = false;
           submitBtn.textContent = 'Guardar Alerta de Vertido';
@@ -487,6 +498,7 @@ export const openReportFormDialog = ({
       el('label', { className: 'text-xs font-black uppercase tracking-wider block' }, 'Notas adicionales (Opcional)'),
       descInput
     ),
+    errorBanner,
     submitBtn
   );
 

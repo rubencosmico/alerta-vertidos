@@ -3,14 +3,25 @@ import { el } from '../core/dom.js';
 let container = null;
 
 const ensureContainer = () => {
+  const openDialogs = Array.from(document.querySelectorAll('dialog[open]'));
+  const targetParent =
+    openDialogs.length > 0 ? openDialogs[openDialogs.length - 1] : document.body;
+  const topClass = targetParent === document.body ? 'top-20' : 'top-4';
+  const className = `fixed ${topClass} left-1/2 -translate-x-1/2 z-[2000] flex flex-col gap-2 w-[92vw] max-w-md pointer-events-none`;
+
   if (!container) {
     container = el('div', {
       id: 'av-toast-container',
-      className: 'fixed top-20 left-1/2 -translate-x-1/2 z-[2000] flex flex-col gap-2 w-[92vw] max-w-md pointer-events-none',
+      className,
       role: 'status',
       'aria-live': 'polite'
     });
-    document.body.appendChild(container);
+  } else {
+    container.className = className;
+  }
+
+  if (container.parentElement !== targetParent) {
+    targetParent.appendChild(container);
   }
   return container;
 };

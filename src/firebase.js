@@ -19,18 +19,84 @@ import {
 } from 'firebase/firestore';
 import { getStorage, connectStorageEmulator } from 'firebase/storage';
 
-const rawConfig = import.meta.env.VITE_FIREBASE_CONFIG;
-let parsedConfig = null;
-if (rawConfig) {
-  try {
-    parsedConfig = JSON.parse(rawConfig);
-  } catch {
-    parsedConfig = null;
+export const parseFirebaseConfig = (raw) => {
+  if (!raw || typeof raw !== 'string') return null;
+  let cleaned = raw.trim();
+  if (
+    cleaned.length >= 2 &&
+    ((cleaned.startsWith("'") && cleaned.endsWith("'")) ||
+      (cleaned.startsWith('"') && cleaned.endsWith('"')))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
   }
-}
+  const validate = (obj) =>
+    obj &&
+    typeof obj === 'object' &&
+    typeof obj.apiKey === 'string' &&
+    obj.apiKey.trim().length > 0 &&
+    typeof obj.projectId === 'string' &&
+    obj.projectId.trim().length > 0
+      ? obj
+      : null;
+
+  try {
+    return validate(JSON.parse(cleaned));
+  } catch {
+    try {
+      const normalized = cleaned
+        .replace(/([{,]\s*)([A-Za-z_$][\w$]*)(\s*:)/g, '$1"$2"$3')
+        .replace(/,\s*}/g, '}');
+      return validate(JSON.parse(normalized));
+    } catch {
+      return null;
+    }
+  }
+};
+
+export const formatAuthError = (err) => {
+  const code = err?.code || '';
+  const messages = {
+    'auth/operation-not-allowed':
+      'El método de acceso no está activado en Firebase Authentication (activa Anónimo / Google en Firebase Console).',
+    'auth/admin-restricted-operation':
+      'El método de acceso no está activado en Firebase Authentication (activa Anónimo / Google en Firebase Console).',
+    'auth/unauthorized-domain':
+      'Dominio no autorizado en Firebase Authentication.',
+    'auth/popup-blocked':
+      'El navegador bloqueó la ventana emergente de Google. Permite ventanas emergentes e inténtalo de nuevo.',
+    'auth/popup-closed-by-user':
+      'Inicio de sesión con Google cancelado.',
+    'auth/cancelled-popup-request':
+      'Inicio de sesión con Google cancelado.',
+    'auth/network-request-failed':
+      'Error de red al conectar con Firebase. Comprueba tu conexión.',
+    'auth/invalid-credential':
+      'Correo o contraseña incorrectos.',
+    'auth/wrong-password':
+      'Correo o contraseña incorrectos.',
+    'auth/user-not-found':
+      'Correo o contraseña incorrectos.',
+    'auth/email-already-in-use':
+      'Ya existe una cuenta registrada con ese correo.',
+    'auth/weak-password':
+      'La contraseña debe tener al menos 6 caracteres.',
+    'permission-denied':
+      'Permiso denegado al guardar en Firestore. Revisa tu sesión o las reglas de seguridad.'
+  };
+  return messages[code] || err?.message || 'Ha ocurrido un error inesperado.';
+};
+
+const rawConfig = import.meta.env.VITE_FIREBASE_CONFIG;
+const parsedConfig = parseFirebaseConfig(rawConfig);
+const explicitEmulatorFlag = import.meta.env.VITE_USE_EMULATORS;
 
 export const isEmulatorMode =
-  import.meta.env.VITE_USE_EMULATORS === 'true' || !parsedConfig;
+  explicitEmulatorFlag === 'true' ||
+  (!parsedConfig && explicitEmulatorFlag !== 'false');
+
+if (!isEmulatorMode && !parsedConfig) {
+  console.error('VITE_FIREBASE_CONFIG inválido o vacío en modo producción.');
+}
 
 const firebaseConfig = isEmulatorMode
   ? {
@@ -41,7 +107,7 @@ const firebaseConfig = isEmulatorMode
       messagingSenderId: '000000000000',
       appId: '1:000000000000:web:demo'
     }
-  : parsedConfig;
+  : (parsedConfig || {});
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);

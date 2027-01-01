@@ -1,6 +1,6 @@
 import { X, LogOut } from 'lucide';
 import { el, icon, mount } from '../core/dom.js';
-import { signInWithGoogle, signInWithEmail, registerWithEmail, signOutUser } from '../firebase.js';
+import { signInWithGoogle, signInWithEmail, registerWithEmail, signOutUser, formatAuthError } from '../firebase.js';
 import { showToast } from './toast.js';
 
 export const openAuthDialog = ({ user }) => {
@@ -68,12 +68,28 @@ export const openAuthDialog = ({ user }) => {
       }
     }, '¿No tienes cuenta? Crear una');
 
+    const errorBanner = el('div', {
+      role: 'alert',
+      className: 'hidden rounded-xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-bold text-red-800'
+    });
+    const clearError = () => {
+      errorBanner.textContent = '';
+      errorBanner.classList.add('hidden');
+    };
+    const showError = (err) => {
+      const msg = formatAuthError(err);
+      errorBanner.textContent = msg;
+      errorBanner.classList.remove('hidden');
+      showToast(msg, 'error');
+    };
+
     const form = el(
       'form',
       {
         className: 'space-y-3',
         onSubmit: async (e) => {
           e.preventDefault();
+          clearError();
           try {
             if (mode.value === 'login') {
               await signInWithEmail(emailInput.value.trim(), passInput.value);
@@ -84,7 +100,7 @@ export const openAuthDialog = ({ user }) => {
             }
             close();
           } catch (err) {
-            showToast(err?.message || 'No se pudo autenticar.', 'error');
+            showError(err);
           }
         }
       },
@@ -93,6 +109,28 @@ export const openAuthDialog = ({ user }) => {
       passInput,
       submitBtn,
       toggleBtn
+    );
+
+    const googleBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: 'w-full rounded-2xl border av-surface py-3 text-sm font-black hover:opacity-90 disabled:opacity-60',
+        onClick: async () => {
+          clearError();
+          googleBtn.disabled = true;
+          try {
+            await signInWithGoogle();
+            showToast('Sesión iniciada con Google.', 'success');
+            close();
+          } catch (err) {
+            showError(err);
+          } finally {
+            googleBtn.disabled = false;
+          }
+        }
+      },
+      'Continuar con Google'
     );
 
     mount(
@@ -107,23 +145,8 @@ export const openAuthDialog = ({ user }) => {
           el('button', { type: 'button', 'aria-label': 'Cerrar', className: 'p-2 rounded-xl av-muted', onClick: close }, icon(X, { size: 18 }))
         ),
         el('p', { className: 'text-sm av-text-muted' }, 'No necesitas cuenta para alertar vertidos. Si inicias sesión, podrás gestionar tus reportes y dossieres desde cualquier dispositivo.'),
-        el(
-          'button',
-          {
-            type: 'button',
-            className: 'w-full rounded-2xl border av-surface py-3 text-sm font-black hover:opacity-90',
-            onClick: async () => {
-              try {
-                await signInWithGoogle();
-                showToast('Sesión iniciada con Google.', 'success');
-                close();
-              } catch (err) {
-                showToast(err?.message || 'Inicio con Google no disponible en modo emulador.', 'warning');
-              }
-            }
-          },
-          'Continuar con Google'
-        ),
+        errorBanner,
+        googleBtn,
         el('div', { className: 'text-center text-[11px] font-bold uppercase av-text-muted' }, 'o con correo'),
         form,
         el(
