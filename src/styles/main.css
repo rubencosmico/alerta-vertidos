@@ -1,0 +1,92 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: #f1f5f0;
+  --surface: #ffffff;
+  --surface-muted: #e6ede6;
+  --text: #0f172a;
+  --text-muted: #475569;
+  --border: #cbd5e1;
+  --accent: #065f46;
+  --accent-strong: #047857;
+  --accent-contrast: #ffffff;
+}
+
+html[data-theme='dark'] {
+  --bg: #0b1120;
+  --surface: #111827;
+  --surface-muted: #1e293b;
+  --text: #f8fafc;
+  --text-muted: #94a3b8;
+  --border: #334155;
+  --accent: #10b981;
+  --accent-strong: #34d399;
+  --accent-contrast: #022c22;
+}
+
+html,
+body {
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  min-height: 100dvh;
+  margin: 0;
+}
+
+.av-surface {
+  background-color: var(--surface);
+  color: var(--text);
+  border-color: var(--border);
+}
+
+.av-muted {
+  background-color: var(--surface-muted);
+  color: var(--text);
+}
+
+.av-text-muted {
+  color: var(--text-muted);
+}
+
+.av-btn-primary {
+  background-color: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.av-btn-primary:hover {
+  background-color: var(--accent-strong);
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+dialog.av-dialog {
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 1.5rem;
+  background-color: var(--surface);
+  color: var(--text);
+  max-height: 92dvh;
+  width: min(96vw, 680px);
+  box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.35);
+}
+
+dialog.av-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(4px);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

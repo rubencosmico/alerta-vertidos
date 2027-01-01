@@ -1,0 +1,443 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — Alerta Vertidos
+// ===============================================================
+//
+// Collection: reports/{reportId}
+//   - location: map { lat: number (-90..90), lng: number (-180..180), acc?: number|null (>= 0) } (required, immutable for non-admin)
+//   - municipalityCode: string|null (<= 10)
+//   - municipalityName: string|null (<= 120)
+//   - province: string|null (<= 120)
+//   - placeName: string|null (<= 200)
+//   - cadastralRef: string|null (<= 40)
+//   - cadastralPolygon: string|null (<= 20)
+//   - cadastralParcel: string|null (<= 20)
+//   - inWatercourse: bool|null
+//   - wasteTypes: list (required, 1..10 items)
+//   - isHazardous: bool|null
+//   - volume: string enum ['bolsa_maletero', 'furgoneta', 'camion', 'vertedero_masivo'] (required)
+//   - vehicleAccess: string enum ['camion', 'furgoneta_4x4', 'solo_pie'] (required)
+//   - description: string|null (<= 1000)
+//   - publicPhotos: list|null (<= 3 items)
+//   - hasPrivateEvidence: bool|null
+//   - status: string enum ['open', 'notified_agile', 'filed_formal', 'cleaned_verified', 'reoccurred'] (required)
+//   - confirmationsCount: int|null (0..100000)
+//   - recurrenceCount: int|null (0..1000)
+//   - lastNotifiedChannels: list|null (<= 50 items)
+//   - reporterId: string (required, == auth.uid on create, immutable for non-admin)
+//   - reporterPublicLabel: string|null (<= 80)
+//   - privacyMode: string enum ['anonymous', 'named'] (required)
+//   - syncStatus: string|null enum ['synced', 'pending_photos', 'pending_enrich']
+//   - createdAt: timestamp (required, immutable for non-admin)
+//   - updatedAt: timestamp|null
+//   - lastConfirmedAt: timestamp|null
+//   - cleanedAt: timestamp|null
+//
+// Subcollection: reports/{reportId}/events/{eventId}
+//   - type: string enum ['confirm_still_there', 'worsened', 'notified_channel', 'cleaned_verified', 'reoccurred', 'added_to_dossier'] (required)
+//   - channel: string|null (<= 80)
+//   - notes: string|null (<= 500)
+//   - photoUrl: string|null ('' or http/https URL <= 1024)
+//   - actorId: string (required, == auth.uid on create, immutable)
+//   - actorLabel: string|null (<= 80)
+//   - createdAt: timestamp (required, immutable)
+//
+// Collection: privateEvidence/{reportId}  [RGPD strictly locked to owner/admin]
+//   - reportId: string (required, == reportId path param, immutable for non-admin)
+//   - reporterId: string (required, == auth.uid on create, immutable for non-admin)
+//   - notes: string|null (<= 1000)
+//   - photos: list (required, <= 3 items)
+//   - createdAt: timestamp (required, immutable for non-admin)
+//   - updatedAt: timestamp|null (allowed on update)
+//
+// Collection: dossiers/{dossierId}
+//   - orgId: string|null (<= 80)
+//   - orgName: string|null (<= 160)
+//   - municipalityCode: string|null (<= 10)
+//   - title: string (required, 1..200)
+//   - reportIds: list (required, 1..200 items)
+//   - targetBodies: list|null (<= 20 items)
+//   - registryNumber: string|null (<= 80)
+//   - status: string enum ['draft', 'filed', 'resolved'] (required)
+//   - createdBy: string (required, == auth.uid on create, immutable)
+//   - createdAt: timestamp (required, immutable)
+//   - updatedAt: timestamp|null
+//
+// Collection: municipalities/{ineCode}
+//   - Public read; admin-only write
+//
+// Collection: users/{uid}
+//   - Owner or admin only; privilege-escalation fields forbidden for non-admins
+//
+// Collection: admins/{uid}
+//   - Owner or admin read only; writes disabled from client SDK
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------------------------------------------------------------
+    // Shared Helper Functions
+    // ---------------------------------------------------------------
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+        url.size() <= 1024 &&
+        (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function optStr(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function optBool(val) {
+      return val == null || val is bool;
+    }
+
+    function optTs(val) {
+      return val == null || val is timestamp;
+    }
+
+    function optInt(val, minVal, maxVal) {
+      return val == null || (val is int && val >= minVal && val <= maxVal);
+    }
+
+    function isValidLocation(loc) {
+      return loc is map &&
+        loc.keys().hasOnly(['lat', 'lng', 'acc']) &&
+        loc.keys().hasAll(['lat', 'lng']) &&
+        loc.lat is number && loc.lat >= -90 && loc.lat <= 90 &&
+        loc.lng is number && loc.lng >= -180 && loc.lng <= 180 &&
+        (loc.get('acc', null) == null || (loc.acc is number && loc.acc >= 0));
+    }
+
+    function isValidPhotosList(photos) {
+      return photos is list && photos.size() <= 3;
+    }
+
+    // ---------------------------------------------------------------
+    // Domain Validators: reports
+    // ---------------------------------------------------------------
+
+    function reportAllowedKeys() {
+      return [
+        'location', 'municipalityCode', 'municipalityName', 'province', 'placeName',
+        'cadastralRef', 'cadastralPolygon', 'cadastralParcel', 'inWatercourse',
+        'wasteTypes', 'isHazardous', 'volume', 'vehicleAccess', 'description',
+        'publicPhotos', 'hasPrivateEvidence', 'status',
+        'confirmationsCount', 'recurrenceCount', 'lastNotifiedChannels',
+        'reporterId', 'reporterPublicLabel', 'privacyMode', 'syncStatus',
+        'createdAt', 'updatedAt', 'lastConfirmedAt', 'cleanedAt'
+      ];
+    }
+
+    function reportRequiredKeys() {
+      return [
+        'location', 'wasteTypes', 'volume', 'vehicleAccess',
+        'status', 'reporterId', 'privacyMode', 'createdAt'
+      ];
+    }
+
+    function reportCollabKeys() {
+      return [
+        'status', 'confirmationsCount', 'recurrenceCount', 'lastNotifiedChannels',
+        'lastConfirmedAt', 'cleanedAt', 'updatedAt',
+        'cadastralRef', 'cadastralPolygon', 'cadastralParcel',
+        'municipalityCode', 'municipalityName', 'province', 'placeName',
+        'publicPhotos', 'syncStatus'
+      ];
+    }
+
+    function isValidReportGeoAndMeta(data) {
+      let sync = data.get('syncStatus', null);
+      return optStr(data.get('municipalityCode', null), 10) &&
+        optStr(data.get('municipalityName', null), 120) &&
+        optStr(data.get('province', null), 120) &&
+        optStr(data.get('placeName', null), 200) &&
+        optStr(data.get('cadastralRef', null), 40) &&
+        optStr(data.get('cadastralPolygon', null), 20) &&
+        optStr(data.get('cadastralParcel', null), 20) &&
+        (sync == null || sync in ['synced', 'pending_photos', 'pending_enrich']);
+    }
+
+    function isValidReportCollabFields(data) {
+      let channels = data.get('lastNotifiedChannels', null);
+      let photos = data.get('publicPhotos', null);
+      return data.status in ['open', 'notified_agile', 'filed_formal', 'cleaned_verified', 'reoccurred'] &&
+        optInt(data.get('confirmationsCount', null), 0, 100000) &&
+        optInt(data.get('recurrenceCount', null), 0, 1000) &&
+        (channels == null || (channels is list && channels.size() <= 50)) &&
+        (photos == null || isValidPhotosList(photos)) &&
+        optTs(data.get('updatedAt', null)) &&
+        optTs(data.get('lastConfirmedAt', null)) &&
+        optTs(data.get('cleanedAt', null));
+    }
+
+    function isValidReportCore(data) {
+      return isValidLocation(data.location) &&
+        data.wasteTypes is list &&
+        data.wasteTypes.size() >= 1 &&
+        data.wasteTypes.size() <= 10 &&
+        optBool(data.get('isHazardous', null)) &&
+        data.volume in ['bolsa_maletero', 'furgoneta', 'camion', 'vertedero_masivo'] &&
+        data.vehicleAccess in ['camion', 'furgoneta_4x4', 'solo_pie'] &&
+        optStr(data.get('description', null), 1000) &&
+        optBool(data.get('inWatercourse', null)) &&
+        optBool(data.get('hasPrivateEvidence', null)) &&
+        data.reporterId is string &&
+        data.reporterId.size() >= 1 &&
+        data.reporterId.size() <= 128 &&
+        optStr(data.get('reporterPublicLabel', null), 80) &&
+        data.privacyMode in ['anonymous', 'named'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidReportCreate(data) {
+      return data.reporterId == request.auth.uid &&
+        data.keys().hasOnly(reportAllowedKeys()) &&
+        data.keys().hasAll(reportRequiredKeys()) &&
+        isValidReportCore(data) &&
+        isValidReportGeoAndMeta(data) &&
+        isValidReportCollabFields(data);
+    }
+
+    function canUpdateReport(newData, oldData) {
+      let affected = newData.diff(oldData).affectedKeys();
+      let isOwner = oldData.reporterId == request.auth.uid;
+      let immutableOk = !affected.hasAny(['reporterId', 'createdAt', 'location']);
+      let canCollab = !isOwner && immutableOk && affected.hasOnly(reportCollabKeys());
+      let canFull = (isOwner && immutableOk) || isAdmin();
+
+      return (canCollab || canFull) &&
+        newData.keys().hasOnly(reportAllowedKeys()) &&
+        newData.keys().hasAll(reportRequiredKeys()) &&
+        isValidReportGeoAndMeta(newData) &&
+        isValidReportCollabFields(newData) &&
+        (canCollab || isValidReportCore(newData));
+    }
+
+    // ---------------------------------------------------------------
+    // Domain Validators: events
+    // ---------------------------------------------------------------
+
+    function isValidEventFields(data) {
+      let photo = data.get('photoUrl', null);
+      return data.keys().hasOnly(['type', 'channel', 'notes', 'photoUrl', 'actorId', 'actorLabel', 'createdAt']) &&
+        data.keys().hasAll(['type', 'actorId', 'createdAt']) &&
+        data.type in [
+          'confirm_still_there', 'worsened', 'notified_channel',
+          'cleaned_verified', 'reoccurred', 'added_to_dossier'
+        ] &&
+        data.actorId is string && data.actorId.size() >= 1 && data.actorId.size() <= 128 &&
+        optStr(data.get('channel', null), 80) &&
+        optStr(data.get('notes', null), 500) &&
+        optStr(data.get('actorLabel', null), 80) &&
+        (photo == null || photo == '' || isValidUrl(photo)) &&
+        data.createdAt is timestamp;
+    }
+
+    // ---------------------------------------------------------------
+    // Domain Validators: privateEvidence
+    // ---------------------------------------------------------------
+
+    function isValidPrivateEvidenceCreate(data, reportId) {
+      return data.keys().hasOnly(['reportId', 'reporterId', 'notes', 'photos', 'createdAt']) &&
+        data.keys().hasAll(['reportId', 'reporterId', 'photos', 'createdAt']) &&
+        data.reportId == reportId &&
+        data.reporterId == request.auth.uid &&
+        optStr(data.get('notes', null), 1000) &&
+        isValidPhotosList(data.photos) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPrivateEvidenceUpdate(newData, oldData, reportId) {
+      let isOwner = oldData.reporterId == request.auth.uid;
+      return newData.keys().hasOnly(['reportId', 'reporterId', 'notes', 'photos', 'createdAt', 'updatedAt']) &&
+        newData.keys().hasAll(['reportId', 'reporterId', 'photos', 'createdAt']) &&
+        optStr(newData.get('notes', null), 1000) &&
+        isValidPhotosList(newData.photos) &&
+        newData.createdAt is timestamp &&
+        optTs(newData.get('updatedAt', null)) &&
+        (
+          (isOwner &&
+            newData.reporterId == oldData.reporterId &&
+            newData.reportId == oldData.reportId &&
+            newData.reportId == reportId &&
+            newData.createdAt == oldData.createdAt) ||
+          (isAdmin() && newData.reportId is string)
+        );
+    }
+
+    // ---------------------------------------------------------------
+    // Domain Validators: dossiers
+    // ---------------------------------------------------------------
+
+    function isValidDossierFields(data) {
+      let bodies = data.get('targetBodies', null);
+      return data.keys().hasOnly([
+          'orgId', 'orgName', 'municipalityCode', 'title', 'reportIds',
+          'targetBodies', 'registryNumber', 'status', 'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasAll(['title', 'reportIds', 'status', 'createdBy', 'createdAt']) &&
+        optStr(data.get('orgId', null), 80) &&
+        optStr(data.get('orgName', null), 160) &&
+        optStr(data.get('municipalityCode', null), 10) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.reportIds is list && data.reportIds.size() >= 1 && data.reportIds.size() <= 200 &&
+        (bodies == null || (bodies is list && bodies.size() <= 20)) &&
+        optStr(data.get('registryNumber', null), 80) &&
+        data.status in ['draft', 'filed', 'resolved'] &&
+        data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        optTs(data.get('updatedAt', null));
+    }
+
+    // ---------------------------------------------------------------
+    // Domain Validators: users
+    // ---------------------------------------------------------------
+
+    function isValidUserProfile(data) {
+      let role = data.get('role', null);
+      return data is map &&
+        data.keys().size() <= 30 &&
+        !data.keys().hasAny(['isAdmin', 'admin', 'permissions', 'roles']) &&
+        (role == null || role in ['citizen', 'member', 'volunteer', 'coordinator']) &&
+        optStr(data.get('displayName', null), 100) &&
+        optStr(data.get('email', null), 200) &&
+        optStr(data.get('photoURL', null), 1024) &&
+        optStr(data.get('orgId', null), 80) &&
+        optStr(data.get('orgName', null), 160) &&
+        optStr(data.get('municipalityCode', null), 10) &&
+        optStr(data.get('municipalityName', null), 120) &&
+        optStr(data.get('privacyMode', null), 20) &&
+        optBool(data.get('isAnonymous', null)) &&
+        optTs(data.get('createdAt', null)) &&
+        optTs(data.get('updatedAt', null)) &&
+        optTs(data.get('lastLoginAt', null));
+    }
+
+    // ---------------------------------------------------------------
+    // Collection Rules
+    // ---------------------------------------------------------------
+
+    match /reports/{reportId} {
+      // Explicitly public map and /v/{id} detail views
+      allow read: if true;
+
+      // Anonymous and signed-in citizens can create reports
+      allow create: if isSignedIn() &&
+        request.resource != null &&
+        isValidReportCreate(request.resource.data);
+
+      allow update: if isSignedIn() &&
+        request.resource != null &&
+        resource != null &&
+        canUpdateReport(request.resource.data, resource.data);
+
+      allow delete: if isSignedIn() &&
+        resource != null &&
+        (isAdmin() || resource.data.reporterId == request.auth.uid);
+
+      match /events/{eventId} {
+        allow read: if true;
+
+        allow create: if isSignedIn() &&
+          request.resource != null &&
+          request.resource.data.actorId == request.auth.uid &&
+          isValidEventFields(request.resource.data);
+
+        allow update: if isAdmin() &&
+          request.resource != null &&
+          resource != null &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['actorId', 'createdAt']) &&
+          isValidEventFields(request.resource.data);
+
+        allow delete: if isAdmin();
+      }
+    }
+
+    // RGPD strict lockdown: private evidence (plates, faces, private notes)
+    match /privateEvidence/{reportId} {
+      allow read: if isSignedIn() &&
+        resource != null &&
+        (resource.data.reporterId == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn() &&
+        request.resource != null &&
+        isValidPrivateEvidenceCreate(request.resource.data, reportId);
+
+      allow update: if isSignedIn() &&
+        resource != null &&
+        request.resource != null &&
+        isValidPrivateEvidenceUpdate(request.resource.data, resource.data, reportId);
+
+      allow delete: if isSignedIn() &&
+        resource != null &&
+        (isAdmin() || resource.data.reporterId == request.auth.uid);
+    }
+
+    match /dossiers/{dossierId} {
+      allow read: if isSignedIn();
+
+      allow create: if isSignedIn() &&
+        request.resource != null &&
+        request.resource.data.createdBy == request.auth.uid &&
+        isValidDossierFields(request.resource.data);
+
+      allow update: if isSignedIn() &&
+        resource != null &&
+        request.resource != null &&
+        (isAdmin() || resource.data.createdBy == request.auth.uid) &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['createdBy', 'createdAt']) &&
+        isValidDossierFields(request.resource.data);
+
+      allow delete: if isSignedIn() &&
+        resource != null &&
+        (isAdmin() || resource.data.createdBy == request.auth.uid);
+    }
+
+    match /municipalities/{ineCode} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /users/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+
+      allow create: if isSignedIn() && (
+        isAdmin() ||
+        (request.auth.uid == uid && isValidUserProfile(request.resource.data))
+      );
+
+      allow update: if isSignedIn() && (
+        isAdmin() ||
+        (request.auth.uid == uid &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role']) &&
+          isValidUserProfile(request.resource.data))
+      );
+
+      allow delete: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+    }
+
+    match /admins/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow write: if false;
+    }
+
+    // Default deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
